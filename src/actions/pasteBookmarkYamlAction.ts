@@ -1,9 +1,13 @@
-// Paste from YAML: creates a parsed folder tree at the end of one bookmark folder.
-// The bookmarks API and the batch runner are injected, so Node tests can load
+// Paste from YAML: creates a parsed folder tree at the end of one bookmark folder,
+// and in a Space paste the `favorites` item at the end of its asd_Favorites. The bookmarks API and the batch runner are injected, so Node tests can load
 // this module without chrome.*.
 
 import type { BatchRunner, UndoableAction } from './types.ts';
-import { YamlFolder, type YamlBookmarkList, type YamlItem } from '../utils/bookmarkYaml.ts';
+import { YamlFolder, type YamlBookmarkList, type YamlFavorites, type YamlItem } from '../utils/bookmarkYaml.ts';
+import { FAVORITES_FOLDER_TITLE, findFavoritesFolder, type FavoritesBookmarkNode } from '../utils/favoritesFolder.ts';
+
+/** Why a paste with Favorites is refused outside the Space menu. */
+export const FAVORITES_NEED_SPACE_MESSAGE = 'Favorites can only be pasted from the Space menu.';
 
 /** The chrome.bookmarks calls PasteBookmarkYamlAction needs (injected for tests). */
 export interface PasteBookmarkYamlApi
@@ -11,6 +15,7 @@ export interface PasteBookmarkYamlApi
   create: (bookmark: { parentId: string; title: string; url?: string }) => Promise<{ id: string }>;
   /** Like chrome.bookmarks.remove: rejects for a folder that still has children. */
   remove: (id: string) => Promise<void>;
+  getChildren: (id: string) => Promise<FavoritesBookmarkNode[]>;
 }
 
 /**
@@ -53,20 +58,24 @@ export class PasteBookmarkYamlAction implements UndoableAction
 {
   description: string;
   #targetFolderId: string;
+  #spaceFolderId: string | null;
   #list: YamlBookmarkList;
   #api: PasteBookmarkYamlApi;
   #batch: BatchRunner;
   #created = new CreatedNodes();
   #failure: string | null = null;
 
+  /** `spaceFolderId` is the Space whose Favorites get the `favorites` item; null outside the Space menu. */
   constructor(
     targetFolderId: string,
     list: YamlBookmarkList,
     api: PasteBookmarkYamlApi,
-    batch: BatchRunner = fn => fn()
+    batch: BatchRunner = fn => fn(),
+    spaceFolderId: string | null = null
   )
   {
     this.#targetFolderId = targetFolderId;
+    this.#spaceFolderId = spaceFolderId;
     this.#list = list;
     this.#api = api;
     this.#batch = batch;
@@ -91,6 +100,7 @@ export class PasteBookmarkYamlAction implements UndoableAction
     {
       await this.#batch(async () =>
       {
+        await this.#createFavorites(this.#list.favorites);
         await this.#createItems(this.#targetFolderId, this.#list.items);
       });
     }
@@ -106,6 +116,33 @@ export class PasteBookmarkYamlAction implements UndoableAction
   async undo(): Promise<void>
   {
     await this.#removeCreated();
+  }
+
+  async #createFavorites(favorites: YamlFavorites | null): Promise<void>
+  {
+    if (!favorites || favorites.bookmarks.length === 0) return;
+    if (!this.#spaceFolderId)
+    {
+      throw new Error(FAVORITES_NEED_SPACE_MESSAGE);
+    }
+
+    let folder = findFavoritesFolder(await this.#api.getChildren(this.#spaceFolderId));
+    if (!folder)
+    {
+      // Recorded, so Undo removes the folder too once its pasted Favorites are gone.
+      folder = await this.#api.create({ parentId: this.#spaceFolderId, title: FAVORITES_FOLDER_TITLE });
+      this.#created.add(folder.id);
+    }
+
+    // Pasting a Space's copy back, or into a Space that shares some pages, would double grid icons.
+    const urls = new Set((await this.#api.getChildren(folder.id)).map(child => child.url).filter(url => url !== undefined));
+    for (const bookmark of favorites.bookmarks)
+    {
+      if (urls.has(bookmark.url)) continue;
+      urls.add(bookmark.url);
+      const created = await this.#api.create({ parentId: folder.id, title: bookmark.title, url: bookmark.url });
+      this.#created.add(created.id);
+    }
   }
 
   async #createItems(parentId: string, items: YamlItem[]): Promise<void>

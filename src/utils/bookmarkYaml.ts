@@ -1,6 +1,7 @@
 // Bookmark folders as YAML: a serializer and a parser for one small YAML subset,
 // written by hand to avoid a YAML dependency. The format is a list of items, each
-// a bookmark (`title`, `url`) or a folder (`folder`, `items`).
+// a bookmark (`title`, `url`) or a folder (`folder`, `items`). A Space copy adds one
+// top-level `favorites` item: the pages of the Space's `asd_Favorites` folder.
 
 import { ARCHIVE_FOLDER_TITLE, isSystemFolder } from './archiveFolder.ts';
 import { FAVORITES_FOLDER_TITLE } from './favoritesFolder.ts';
@@ -45,43 +46,76 @@ export class YamlFolder
 
 export type YamlItem = YamlBookmark | YamlFolder;
 
+/** The `favorites` item: a Space's Favorites, pages only, in grid order. */
+export class YamlFavorites
+{
+  bookmarks: YamlBookmark[];
+  line: number;
+
+  constructor(bookmarks: YamlBookmark[], line = 0)
+  {
+    this.bookmarks = bookmarks;
+    this.line = line;
+  }
+}
+
 export class YamlBookmarkList
 {
   items: YamlItem[];
+  /** Null when the text or the copied folder has no Favorites. */
+  favorites: YamlFavorites | null;
 
-  constructor(items: YamlItem[])
+  constructor(items: YamlItem[], favorites: YamlFavorites | null = null)
   {
     this.items = items;
+    this.favorites = favorites;
   }
 
-  /** Builds the list from bookmark tree nodes, skipping system folders at any depth. */
-  static fromBookmarkNodes(nodes: readonly YamlSourceNode[]): YamlBookmarkList
+  /**
+   * Builds the list from bookmark tree nodes, skipping system folders at any depth.
+   * `favoriteNodes` are the pages of a Space's `asd_Favorites`; subfolders in it are not Favorites.
+   */
+  static fromBookmarkNodes(nodes: readonly YamlSourceNode[], favoriteNodes: readonly YamlSourceNode[] = []): YamlBookmarkList
   {
-    return new YamlBookmarkList(convertNodes(nodes));
+    const favorites = favoriteNodes
+      .filter(node => node.url !== undefined)
+      .map(node => new YamlBookmark(node.title ?? '', node.url ?? ''));
+    return new YamlBookmarkList(convertNodes(nodes), favorites.length > 0 ? new YamlFavorites(favorites) : null);
+  }
+
+  hasFavorites(): boolean
+  {
+    return (this.favorites?.bookmarks.length ?? 0) > 0;
   }
 
   toYaml(): string
   {
-    if (this.items.length === 0) return '[]\n';
+    if (this.items.length === 0 && !this.hasFavorites()) return '[]\n';
     const lines: string[] = [];
+    if (this.favorites && this.hasFavorites())
+    {
+      lines.push('- favorites:');
+      writeItems(this.favorites.bookmarks, 4, lines);
+    }
     writeItems(this.items, 0, lines);
     return lines.join('\n') + '\n';
   }
 
-  counts(): { folders: number; bookmarks: number }
+  counts(): { folders: number; bookmarks: number; favorites: number }
   {
-    const counts = { folders: 0, bookmarks: 0 };
+    const counts = { folders: 0, bookmarks: 0, favorites: this.favorites?.bookmarks.length ?? 0 };
     countItems(this.items, counts);
     return counts;
   }
 
-  /** e.g. `3 folders, 12 bookmarks`; zero parts are left out. */
+  /** e.g. `3 folders, 12 bookmarks, 5 favorites`; zero parts are left out. */
   summary(): string
   {
-    const { folders, bookmarks } = this.counts();
+    const { folders, bookmarks, favorites } = this.counts();
     const parts: string[] = [];
     if (folders > 0) parts.push(plural(folders, 'folder'));
-    if (bookmarks > 0 || folders === 0) parts.push(plural(bookmarks, 'bookmark'));
+    if (bookmarks > 0 || (folders === 0 && favorites === 0)) parts.push(plural(bookmarks, 'bookmark'));
+    if (favorites > 0) parts.push(plural(favorites, 'favorite'));
     return parts.join(', ');
   }
 }
@@ -226,7 +260,10 @@ class SourceLine
   }
 }
 
-const KNOWN_KEYS = ['title', 'url', 'folder', 'items'];
+const KNOWN_KEYS = ['title', 'url', 'folder', 'items', 'favorites'];
+
+/** One `- ` entry of a parsed list; a `favorites` entry is legal only at the top level. */
+type ParsedEntry = YamlItem | YamlFavorites;
 
 /** Raw fields of one `- key: value` item before it becomes a bookmark or folder. */
 class RawItem
@@ -237,6 +274,7 @@ class RawItem
   folder?: string;
   items?: YamlItem[];
   hasItems = false;
+  favorites?: YamlBookmark[];
   #seenKeys = new Set<string>();
 
   constructor(line: number)
@@ -248,7 +286,7 @@ class RawItem
   {
     if (!KNOWN_KEYS.includes(key))
     {
-      throw new StructuralError(line, `Unknown key "${key}" (expected title, url, folder or items).`);
+      throw new StructuralError(line, `Unknown key "${key}" (expected title, url, folder, items or favorites).`);
     }
     if (this.#seenKeys.has(key))
     {
@@ -257,8 +295,16 @@ class RawItem
     this.#seenKeys.add(key);
   }
 
-  toItem(): YamlItem
+  toEntry(): ParsedEntry
   {
+    if (this.favorites !== undefined)
+    {
+      if (this.#seenKeys.size > 1)
+      {
+        throw new StructuralError(this.line, 'A "favorites" item has no other keys.');
+      }
+      return new YamlFavorites(this.favorites, this.line);
+    }
     const hasUrl = this.url !== undefined;
     const hasFolder = this.folder !== undefined;
     if (hasUrl && hasFolder)
@@ -295,7 +341,7 @@ class Parser
     this.#lines = lines;
   }
 
-  parseDocument(): YamlItem[]
+  parseDocument(): YamlBookmarkList
   {
     const first = this.#peek();
     if (!first || first.content === '[]' || stripComment(first.content) === '[]')
@@ -306,17 +352,34 @@ class Parser
     {
       throw new StructuralError(first.number, 'The top level must be a list: start each item with "- ".');
     }
-    const items = this.#parseSequence(first.indent);
+    const entries = this.#parseSequence(first.indent);
     const rest = this.#peek();
     if (rest)
     {
       throw new StructuralError(rest.number, 'Bad indentation.');
     }
-    if (items.length === 0)
+
+    const items: YamlItem[] = [];
+    let favorites: YamlFavorites | null = null;
+    for (const entry of entries)
+    {
+      if (!(entry instanceof YamlFavorites))
+      {
+        items.push(entry);
+        continue;
+      }
+      if (favorites)
+      {
+        throw new StructuralError(entry.line, 'Only one "favorites" item is allowed.');
+      }
+      favorites = entry;
+    }
+    const list = new YamlBookmarkList(items, favorites);
+    if (items.length === 0 && !list.hasFavorites())
     {
       throw new StructuralError(first.number, 'Nothing to paste.');
     }
-    return items;
+    return list;
   }
 
   #peek(): SourceLine | undefined
@@ -325,9 +388,9 @@ class Parser
   }
 
   /** Reads `- ` items at exactly `indent`; stops at the first line that is not one. */
-  #parseSequence(indent: number): YamlItem[]
+  #parseSequence(indent: number): ParsedEntry[]
   {
-    const items: YamlItem[] = [];
+    const items: ParsedEntry[] = [];
     for (let line = this.#peek(); line && line.indent === indent && line.isSequenceItem(); line = this.#peek())
     {
       items.push(this.#parseItem(line));
@@ -335,7 +398,7 @@ class Parser
     return items;
   }
 
-  #parseItem(line: SourceLine): YamlItem
+  #parseItem(line: SourceLine): ParsedEntry
   {
     const afterDash = line.content.slice(1);
     const keyText = afterDash.trimStart();
@@ -357,7 +420,7 @@ class Parser
       this.#position++;
       this.#parseKey(item, next.content, keyColumn, next.number);
     }
-    return item.toItem();
+    return item.toEntry();
   }
 
   #parseKey(item: RawItem, text: string, keyColumn: number, lineNumber: number): void
@@ -374,7 +437,27 @@ class Parser
     if (key === 'items')
     {
       item.hasItems = true;
-      item.items = this.#parseItemsValue(rawValue, keyColumn, lineNumber);
+      item.items = this.#parseListValue(key, rawValue, keyColumn, lineNumber).map(entry =>
+      {
+        if (entry instanceof YamlFavorites)
+        {
+          throw new StructuralError(entry.line, '"favorites" goes only at the top level, not inside a folder.');
+        }
+        return entry;
+      });
+      return;
+    }
+    if (key === 'favorites')
+    {
+      // The grid shows only pages directly in asd_Favorites, so a folder here would vanish.
+      item.favorites = this.#parseListValue(key, rawValue, keyColumn, lineNumber).map(entry =>
+      {
+        if (!(entry instanceof YamlBookmark))
+        {
+          throw new StructuralError(entry.line, 'Favorites hold only bookmarks, not folders.');
+        }
+        return entry;
+      });
       return;
     }
     const value = parseScalar(rawValue, lineNumber);
@@ -383,13 +466,13 @@ class Parser
     else item.folder = value;
   }
 
-  #parseItemsValue(rawValue: string, keyColumn: number, lineNumber: number): YamlItem[]
+  #parseListValue(key: string, rawValue: string, keyColumn: number, lineNumber: number): ParsedEntry[]
   {
     const value = stripComment(rawValue).trim();
     if (value === '[]') return [];
     if (value !== '')
     {
-      throw new StructuralError(lineNumber, '"items" must be a list: "items: []" or "- " lines below it.');
+      throw new StructuralError(lineNumber, `"${key}" must be a list: "${key}: []" or "- " lines below it.`);
     }
     const next = this.#peek();
     if (!next || next.indent < keyColumn) return [];
@@ -400,7 +483,7 @@ class Parser
     }
     if (next.indent > keyColumn)
     {
-      throw new StructuralError(next.number, '"items" must be a list: start each item with "- ".');
+      throw new StructuralError(next.number, `"${key}" must be a list: start each item with "- ".`);
     }
     return [];
   }
@@ -564,10 +647,10 @@ function validateItems(items: readonly YamlItem[], errors: YamlParseError[]): vo
 
 export function parseBookmarkYaml(text: string): YamlParseResult
 {
-  let items: YamlItem[];
+  let list: YamlBookmarkList;
   try
   {
-    items = new Parser(readLines(text)).parseDocument();
+    list = new Parser(readLines(text)).parseDocument();
   }
   catch (error)
   {
@@ -578,7 +661,8 @@ export function parseBookmarkYaml(text: string): YamlParseResult
     throw error;
   }
   const errors: YamlParseError[] = [];
-  validateItems(items, errors);
+  validateItems(list.favorites?.bookmarks ?? [], errors);
+  validateItems(list.items, errors);
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, list: new YamlBookmarkList(items) };
+  return { ok: true, list };
 }

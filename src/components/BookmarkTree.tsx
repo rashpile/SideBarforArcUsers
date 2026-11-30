@@ -2399,7 +2399,7 @@ export const BookmarkTree = ({ onPin, onPinMultiple, hideOtherBookmarks = false,
   {
     try
     {
-      const summary = await copyBookmarksAsYaml(chrome.bookmarks, navigator.clipboard, folderId, { childrenOnly: false });
+      const summary = await copyBookmarksAsYaml(chrome.bookmarks, navigator.clipboard, folderId, { asSpace: false });
       onShowToast?.(`Copied ${summary} as YAML`);
     }
     catch (err)

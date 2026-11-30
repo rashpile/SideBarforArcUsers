@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { PasteBookmarkYamlAction } from '../src/actions/pasteBookmarkYamlAction.ts';
+import { FAVORITES_NEED_SPACE_MESSAGE, PasteBookmarkYamlAction } from '../src/actions/pasteBookmarkYamlAction.ts';
 import { parseBookmarkYaml } from '../src/utils/bookmarkYaml.ts';
 
 /** In-memory chrome.bookmarks: create (appends when no index), remove, removeTree, move. */
@@ -60,6 +60,13 @@ class FakeBookmarks
     const node = this.#nodes.get(id);
     if (!node) throw new Error(`Can't find bookmark for id ${id}`);
     this.#detach(node);
+  };
+
+  getChildren = async (id) =>
+  {
+    const node = this.#nodes.get(id);
+    if (!node) throw new Error(`Can't find bookmark for id ${id}`);
+    return node.children.map((child, index) => ({ id: child.id, title: child.title, url: child.url, index }));
   };
 
   /** Moves a node to the end of another folder, as the Move to... dialog or drag-and-drop would. */
@@ -290,4 +297,70 @@ test('description names what the paste creates', () =>
 {
   const action = new PasteBookmarkYamlAction('root', parse(PASTE), new FakeBookmarks());
   assert.equal(action.description, 'Pasted 3 folders, 3 bookmarks');
+});
+
+const PASTE_WITH_FAVORITES = `
+- favorites:
+    - title: "Mail"
+      url: "https://mail.example/"
+    - title: "Code"
+      url: "https://code.example/"
+- title: "Inbox"
+  url: "https://inbox.example/"
+`;
+
+test('Favorites go into the Space\'s asd_Favorites after its pages, skipping URLs it already has', async () =>
+{
+  const bookmarks = new FakeBookmarks();
+  const space = bookmarks.addFolder('root', 'Space');
+  bookmarks.addBookmark(space, 'Existing', 'https://example.com/');
+  const favorites = bookmarks.addFolder(space, 'asd_Favorites');
+  bookmarks.addBookmark(favorites, 'Old code', 'https://code.example/');
+  const action = new PasteBookmarkYamlAction(space, parse(PASTE_WITH_FAVORITES), bookmarks, undefined, space);
+
+  await action.do();
+
+  assert.deepEqual(bookmarks.shape(favorites), [
+    { title: 'Old code', url: 'https://code.example/' },
+    { title: 'Mail', url: 'https://mail.example/' },
+  ]);
+  assert.deepEqual(bookmarks.shape(space), [
+    { title: 'Existing', url: 'https://example.com/' },
+    { folder: 'asd_Favorites', items: bookmarks.shape(favorites) },
+    { title: 'Inbox', url: 'https://inbox.example/' },
+  ]);
+
+  await action.undo();
+  assert.deepEqual(bookmarks.shape(favorites), [{ title: 'Old code', url: 'https://code.example/' }]);
+});
+
+test('undo removes the asd_Favorites folder the paste created', async () =>
+{
+  const bookmarks = new FakeBookmarks();
+  const space = bookmarks.addFolder('root', 'Space');
+  const sizeBefore = bookmarks.size;
+  const action = new PasteBookmarkYamlAction(space, parse(PASTE_WITH_FAVORITES), bookmarks, undefined, space);
+
+  await action.do();
+  const favorites = bookmarks.childId(space, 'asd_Favorites');
+  assert.deepEqual(bookmarks.shape(favorites), [
+    { title: 'Mail', url: 'https://mail.example/' },
+    { title: 'Code', url: 'https://code.example/' },
+  ]);
+
+  await action.undo();
+  assert.deepEqual(bookmarks.shape(space), []);
+  assert.equal(bookmarks.size, sizeBefore);
+});
+
+test('Favorites pasted into a plain folder are refused and nothing is created', async () =>
+{
+  const { bookmarks, target } = setup();
+  const sizeBefore = bookmarks.size;
+  const action = new PasteBookmarkYamlAction(target, parse(PASTE_WITH_FAVORITES), bookmarks);
+
+  await assert.rejects(action.do());
+
+  assert.equal(action.failure, FAVORITES_NEED_SPACE_MESSAGE);
+  assert.equal(bookmarks.size, sizeBefore);
 });
