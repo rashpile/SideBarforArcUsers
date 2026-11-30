@@ -3,6 +3,7 @@
 // Entries are shown in the "What's New" dialog when the user upgrades past them.
 export const CHANGELOG: Record<string, string[]> = {
   '2.0.411': [
+    'New: Copy Space as YAML now includes the Space\'s Favorites, and Paste from YAML in the Space menu adds them to the Space\'s Favorites, skipping ones it already has',
     'New: Cmd+Shift+C (Ctrl+Shift+C) copies the current page\'s URL, as in Arc, also with focus in the side panel; a short toast on the page confirms it. If Chrome left the key unset, set it in chrome://extensions/shortcuts',
   ],
   '2.0.407': [

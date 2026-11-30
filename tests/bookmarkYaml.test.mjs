@@ -81,7 +81,7 @@ test('copy skips system folders at any depth and counts only what is copied', ()
   assert.deepEqual(shape(list.items), [
     { folder: 'Work', items: [{ title: 'Docs', url: 'https://docs.example' }, { folder: 'Nested', items: [] }] },
   ]);
-  assert.deepEqual(list.counts(), { folders: 2, bookmarks: 1 });
+  assert.deepEqual(list.counts(), { folders: 2, bookmarks: 1, favorites: 0 });
   assert.equal(list.summary(), '2 folders, 1 bookmark');
   assert.doesNotMatch(list.toYaml(), /asd_|old\.example|x\.example/);
 });
@@ -240,4 +240,57 @@ test('double-quoted escapes decode', () =>
   assert.deepEqual(parseOk('- title: "a\\\\b \\"q\\" \\/ \\u00e9\\n"\n  url: https://x.example'), [
     { title: 'a\\b "q" / é\n', url: 'https://x.example' },
   ]);
+});
+
+test('a Space copy with Favorites round-trips, Favorites first and subfolders in asd_Favorites left out', () =>
+{
+  const favoriteNodes = [
+    { title: 'Mail', url: 'https://mail.example/' },
+    { title: 'Sub', children: [{ title: 'hidden', url: 'https://hidden.example/' }] },
+    { title: 'Code', url: 'https://code.example/' },
+  ];
+  const list = YamlBookmarkList.fromBookmarkNodes([{ title: 'Docs', url: 'https://docs.example/' }], favoriteNodes);
+  assert.equal(list.summary(), '1 bookmark, 2 favorites');
+  const yaml = list.toYaml();
+  assert.match(yaml, /^- favorites:\n/);
+  assert.doesNotMatch(yaml, /hidden/);
+
+  const result = parseBookmarkYaml(yaml);
+  assert.equal(result.ok, true);
+  assert.deepEqual(shape(result.list.favorites.bookmarks), shape(list.favorites.bookmarks));
+  assert.deepEqual(shape(result.list.items), shape(list.items));
+});
+
+test('Favorites alone are something to paste; an empty favorites list is not', () =>
+{
+  const result = parseBookmarkYaml('- favorites:\n  - url: "mail.example"\n');
+  assert.equal(result.ok, true);
+  assert.deepEqual(shape(result.list.favorites.bookmarks), [{ title: 'https://mail.example', url: 'https://mail.example' }]);
+  assert.deepEqual(result.list.items, []);
+  assert.deepEqual(parseErrors('- favorites: []\n'), [{ line: 1, message: 'Nothing to paste.' }]);
+});
+
+test('favorites is refused inside a folder, with a folder in it, twice, or with other keys', () =>
+{
+  assert.deepEqual(
+    parseErrors('- folder: "A"\n  items:\n    - favorites:\n        - url: "https://x.example"\n'),
+    [{ line: 3, message: '"favorites" goes only at the top level, not inside a folder.' }]
+  );
+  assert.deepEqual(
+    parseErrors('- favorites:\n    - folder: "F"\n      items: []\n'),
+    [{ line: 2, message: 'Favorites hold only bookmarks, not folders.' }]
+  );
+  assert.deepEqual(
+    parseErrors('- favorites:\n    - url: "https://a.example"\n- favorites:\n    - url: "https://b.example"\n'),
+    [{ line: 3, message: 'Only one "favorites" item is allowed.' }]
+  );
+  assert.deepEqual(
+    parseErrors('- title: "x"\n  favorites: []\n'),
+    [{ line: 1, message: 'A "favorites" item has no other keys.' }]
+  );
+});
+
+test('an invalid Favorite URL is reported with its line', () =>
+{
+  assert.deepEqual(parseErrors('- favorites:\n    - url: "http://"\n'), [{ line: 2, message: 'Invalid URL "http://".' }]);
 });

@@ -2,6 +2,7 @@
 // APIs are injected, so the module loads under Node without chrome.* or navigator.
 
 import { YamlBookmarkList, type YamlSourceNode } from './bookmarkYaml.ts';
+import { findFavoritesFolder } from './favoritesFolder.ts';
 
 /** The chrome.bookmarks call copyBookmarksAsYaml needs. */
 export interface BookmarkSubTreeApi
@@ -16,15 +17,16 @@ export interface ClipboardWriter
 }
 
 /**
- * Writes the folder (or, with childrenOnly, its children) as YAML to the clipboard
- * and returns the summary of what was copied. System folders are skipped.
+ * Writes the folder as YAML to the clipboard and returns the summary of what was
+ * copied. System folders are skipped. As a Space, the folder itself is left out:
+ * its children are copied, plus its Favorites as a `favorites` item.
  * Throws on a Chrome or clipboard error.
  */
 export async function copyBookmarksAsYaml(
   bookmarksApi: BookmarkSubTreeApi,
   clipboard: ClipboardWriter,
   folderId: string,
-  { childrenOnly }: { childrenOnly: boolean }
+  { asSpace }: { asSpace: boolean }
 ): Promise<string>
 {
   const [folder] = await bookmarksApi.getSubTree(folderId);
@@ -32,8 +34,9 @@ export async function copyBookmarksAsYaml(
   {
     throw new Error('Folder not found');
   }
-  const nodes = childrenOnly ? folder.children ?? [] : [folder];
-  const list = YamlBookmarkList.fromBookmarkNodes(nodes);
+  const list = asSpace
+    ? YamlBookmarkList.fromBookmarkNodes(folder.children ?? [], findFavoritesFolder(folder.children ?? [])?.children ?? [])
+    : YamlBookmarkList.fromBookmarkNodes([folder]);
   await clipboard.writeText(list.toYaml());
   return list.summary();
 }

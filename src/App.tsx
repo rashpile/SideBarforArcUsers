@@ -482,8 +482,8 @@ const SpaceTitleWrapper: React.FC<SpaceTitleWrapperProps> = ({
     if (!spaceRoot) return;
     try
     {
-      // Children only: the Space folder itself is not part of the copy, and system folders are skipped
-      const summary = await copyBookmarksAsYaml(chrome.bookmarks, navigator.clipboard, spaceRoot.id, { childrenOnly: true });
+      // The Space folder itself is left out; its Favorites go in as a `favorites` item
+      const summary = await copyBookmarksAsYaml(chrome.bookmarks, navigator.clipboard, spaceRoot.id, { asSpace: true });
       onShowToast?.(`Copied ${summary} as YAML`);
     }
     catch (err)
@@ -557,6 +557,7 @@ const SpaceTitleWrapper: React.FC<SpaceTitleWrapperProps> = ({
       <PasteYamlDialog
         isOpen={pasteYamlFolderId !== null}
         targetFolderId={pasteYamlFolderId}
+        isSpace
         onPerformAction={onPerformAction}
         onPasted={handleYamlPasted}
         onClose={() => setPasteYamlFolderId(null)}
